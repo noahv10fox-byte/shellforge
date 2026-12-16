@@ -1,0 +1,127 @@
+"""Parsing, bad-byte scanning and encoding helpers for shellcode blobs."""
+
+from __future__ import annotations
+
+import base64
+import re
+from collections.abc import Iterable
+from pathlib import Path
+
+DEFAULT_BAD_BYTES = (0x00, 0x0A, 0x0D)
+
+
+class ShellforgeError(ValueError):
+    """Raised for invalid input or an encoding that cannot be produced."""
+
+
+class NoCleanKeyError(ShellforgeError):
+    """Raised when no single-byte XOR key avoids every bad byte."""
+
+
+def parse_hex(text: str) -> bytes:
+    """Parse common hex spellings such as ``9090``, ``90 c3`` or ``\\x90\\xc3``."""
+
+    cleaned = text.strip()
+    if not cleaned:
+        raise ShellforgeError("hex payload must not be empty")
+    cleaned = re.sub(r"\\x|0[xX]", " ", cleaned, flags=re.IGNORECASE)
+    for separator in (",", ":", "_"):
+        cleaned = cleaned.replace(separator, " ")
+    cleaned = "".join(cleaned.split())
+    if not cleaned:
+        raise ShellforgeError("hex payload must not be empty")
+    if len(cleaned) % 2 != 0:
+        raise ShellforgeError("hex payload must contain an even number of digits")
+    if not re.fullmatch(r"[0-9a-fA-F]+", cleaned):
+        raise ShellforgeError("hex payload contains non-hex characters")
+    return bytes.fromhex(cleaned)
+
+
+def parse_payload(source: str) -> bytes:
+    """Load payload bytes from ``hex:...``, ``@FILE`` or a plain hex string."""
+
+    if source.startswith("hex:"):
+        data = parse_hex(source[4:])
+        if not data:
+            raise ShellforgeError("payload must not be empty")
+        return data
+    if source.startswith("@"):
+        path = Path(source[1:])
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            raise ShellforgeError(f"cannot read {path}: {exc.strerror or exc}") from exc
+        if not data:
+            raise ShellforgeError(f"payload file is empty: {path}")
+        return data
+    data = parse_hex(source)
+    if not data:
+        raise ShellforgeError("payload must not be empty")
+    return data
+
+
+def parse_bad_bytes(text: str) -> tuple[int, ...]:
+    """Parse a comma- or space-separated list of byte values."""
+
+    tokens = [token for token in re.split(r"[\s,]+", text.strip()) if token]
+    if not tokens:
+        raise ShellforgeError("bad byte list must not be empty")
+    values: set[int] = set()
+    for token in tokens:
+        raw = re.sub(r"^(?:0[xX]|\\x)", "", token)
+        if not re.fullmatch(r"[0-9a-fA-F]{1,2}", raw):
+            raise ShellforgeError(f"invalid bad byte: {token!r}")
+        values.add(int(raw, 16))
+    return tuple(sorted(values))
+
+
+def format_bad_bytes(bad: Iterable[int]) -> str:
+    """Format byte values as lowercase two-digit hex separated by spaces."""
+
+    return " ".join(f"{byte:02x}" for byte in bad)
+
+
+def find_bad_bytes(data: bytes, bad: Iterable[int]) -> list[tuple[int, int]]:
+    """Return ``(offset, byte)`` pairs for every payload byte in ``bad``."""
+
+    bad_set = set(bad)
+    return [(offset, value) for offset, value in enumerate(data) if value in bad_set]
+
+
+def xor_bytes(data: bytes, key: int) -> bytes:
+    """XOR every byte with ``key``; XOR is its own inverse."""
+
+    if not 0 <= key <= 0xFF:
+        raise ShellforgeError(f"XOR key must be between 0x00 and 0xff, got {key}")
+    return bytes(value ^ key for value in data)
+
+
+def decode_xor(data: bytes, key: int) -> bytes:
+    """Decode XOR-encoded bytes."""
+
+    return xor_bytes(data, key)
+
+
+def best_xor_key(data: bytes, bad: Iterable[int]) -> int:
+    """Return the smallest key in 1..255 whose encoded bytes avoid ``bad``."""
+
+    bad_set = set(bad)
+    for key in range(1, 256):
+        if all((value ^ key) not in bad_set for value in data):
+            return key
+    raise NoCleanKeyError("no single-byte XOR key avoids all bad bytes for this payload")
+
+
+def encode(data: bytes, style: str) -> str:
+    """Encode bytes as hex, Python literal, C array or Base64."""
+
+    if style == "hex":
+        return data.hex()
+    if style == "py":
+        return 'b"' + "".join(f"\\x{byte:02x}" for byte in data) + '"'
+    if style == "c":
+        body = ", ".join(f"0x{byte:02x}" for byte in data)
+        return f"unsigned char payload[] = {{ {body} }};"
+    if style == "base64":
+        return base64.b64encode(data).decode("ascii")
+    raise ShellforgeError(f"unsupported output style: {style}")
