@@ -17,7 +17,9 @@ from .codec import (
     decode_xor,
     encode,
     find_bad_bytes,
+    find_clean_keys,
     format_bad_bytes,
+    match_xor_key,
     parse_bad_bytes,
     parse_payload,
     xor_bytes,
@@ -65,7 +67,7 @@ def _build_parser() -> argparse.ArgumentParser:
     xor = subparsers.add_parser(
         "xor", help="XOR-encode a payload, avoid bad bytes and verify the round trip"
     )
-    xor.add_argument("source", help="hex payload, hex:HEX or @FILE")
+    xor.add_argument("source", help="hex payload, hex:HEX, @FILE or - for stdin")
     xor.add_argument(
         "--key",
         default="auto",
@@ -94,8 +96,19 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     verify.add_argument("original", help="original payload: hex, hex:HEX or @FILE")
     verify.add_argument("--encoded", required=True, help="encoded payload: hex, hex:HEX or @FILE")
-    verify.add_argument("--key", required=True, help="single-byte XOR key in decimal/hex")
+    verify.add_argument("--key", required=True, help="single-byte XOR key in decimal/hex, or auto")
     verify.add_argument("--json", action="store_true", help="emit JSON")
+
+    keys = subparsers.add_parser(
+        "keys", help="list all single-byte XOR keys that avoid the bad bytes"
+    )
+    keys.add_argument("source", help="hex payload, hex:HEX, @FILE or - for stdin")
+    keys.add_argument(
+        "--bad",
+        default=DEFAULT_BAD_TEXT,
+        help=f"bad bytes, comma or space separated (default: {DEFAULT_BAD_TEXT})",
+    )
+    keys.add_argument("--json", action="store_true", help="emit JSON")
     return parser
 
 
@@ -193,15 +206,50 @@ def _run_xor(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_keys(args: argparse.Namespace) -> int:
+    data = parse_payload(args.source)
+    bad = parse_bad_bytes(args.bad)
+    keys = find_clean_keys(data, bad)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "size": len(data),
+                    "bad_set": [f"{byte:02x}" for byte in bad],
+                    "key_count": len(keys),
+                    "keys": [f"0x{key:02x}" for key in keys],
+                }
+            )
+        )
+        return 0
+    print(f"size: {len(data)} bytes")
+    print(f"bad_set: {format_bad_bytes(bad)}")
+    print(f"clean_keys: {len(keys)}")
+    if keys:
+        print("keys: " + " ".join(f"0x{key:02x}" for key in keys))
+    else:
+        print("keys: none")
+    return 0
+
+
 def _run_verify(args: argparse.Namespace) -> int:
     original = parse_payload(args.original)
     encoded = parse_payload(args.encoded)
-    try:
-        key = _parse_key(args.key)
-    except argparse.ArgumentTypeError as exc:
-        raise ShellforgeError(str(exc)) from exc
-    decoded = decode_xor(encoded, key)
-    ok = hmac.compare_digest(decoded, original)
+    key: int | None
+    if args.key == "auto":
+        key = match_xor_key(original, encoded)
+    else:
+        try:
+            key = _parse_key(args.key)
+        except argparse.ArgumentTypeError as exc:
+            raise ShellforgeError(str(exc)) from exc
+    if key is None:
+        ok = False
+        key_hex = "none"
+    else:
+        decoded = decode_xor(encoded, key)
+        ok = hmac.compare_digest(decoded, original)
+        key_hex = f"0x{key:02x}"
     if args.json:
         print(
             json.dumps(
@@ -209,7 +257,7 @@ def _run_verify(args: argparse.Namespace) -> int:
                     "original_size": len(original),
                     "encoded_size": len(encoded),
                     "key": key,
-                    "key_hex": f"0x{key:02x}",
+                    "key_hex": key_hex,
                     "roundtrip_ok": ok,
                 }
             )
@@ -217,7 +265,7 @@ def _run_verify(args: argparse.Namespace) -> int:
     else:
         print(f"original_size: {len(original)} bytes")
         print(f"encoded_size: {len(encoded)} bytes")
-        print(f"key: 0x{key:02x}")
+        print(f"key: {key_hex}")
         print("roundtrip: OK" if ok else "roundtrip: MISMATCH")
     return 0 if ok else 1
 
@@ -234,6 +282,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _run_xor(args)
         if args.command == "verify":
             return _run_verify(args)
+        if args.command == "keys":
+            return _run_keys(args)
     except NoCleanKeyError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

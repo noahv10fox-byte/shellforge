@@ -158,4 +158,67 @@ def test_version(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc:
         main(["--version"])
     assert exc.value.code == 0
-    assert capsys.readouterr().out.strip() == "shellforge 0.1.0"
+    assert capsys.readouterr().out.strip() == "shellforge 0.2.0"
+
+
+def test_keys_command(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["keys", "hex:9090", "--bad", "00,0a,0d"]) == 0
+    out = capsys.readouterr().out
+    assert "size: 2 bytes" in out
+    assert "bad_set: 00 0a 0d" in out
+    assert "clean_keys: 252" in out
+    assert "keys: 0x01 0x02" in out
+
+    assert main(["keys", "hex:9090", "--bad", "00,0a,0d", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["key_count"] == 252
+    assert data["keys"][0] == "0x01"
+    assert data["keys"][-1] == "0xff"
+    assert "0x90" not in data["keys"]
+    assert "0x9a" not in data["keys"]
+    assert "0x9d" not in data["keys"]
+
+    assert main(["keys", "hex:00", "--bad", ",".join(f"{v:02x}" for v in range(256))]) == 0
+    assert "clean_keys: 0" in capsys.readouterr().out
+    assert (
+        main(["keys", "hex:00", "--bad", ",".join(f"{v:02x}" for v in range(256)), "--json"]) == 0
+    )
+    none = json.loads(capsys.readouterr().out)
+    assert none["keys"] == []
+
+
+def test_verify_auto_key(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["verify", "hex:9090", "--encoded", "hex:c5c5", "--key", "auto"]) == 0
+    out = capsys.readouterr().out
+    assert "key: 0x55" in out
+    assert "roundtrip: OK" in out
+
+    assert main(["verify", "hex:0000", "--encoded", "hex:0000", "--key", "auto"]) == 0
+    assert "key: 0x00" in capsys.readouterr().out
+
+    assert main(["verify", "hex:9091", "--encoded", "hex:c5c5", "--key", "auto"]) == 1
+    out = capsys.readouterr().out
+    assert "key: none" in out
+    assert "roundtrip: MISMATCH" in out
+
+    assert main(["verify", "hex:9091", "--encoded", "hex:c5c5", "--key", "auto", "--json"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["key"] is None
+    assert data["key_hex"] == "none"
+    assert data["roundtrip_ok"] is False
+
+    assert main(["verify", "hex:9090", "--encoded", "hex:c5", "--key", "auto"]) == 1
+    assert "roundtrip: MISMATCH" in capsys.readouterr().out
+
+
+def test_xor_from_stdin(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import io
+    import sys
+
+    monkeypatch.setattr(sys, "stdin", type("FakeStdin", (), {"buffer": io.BytesIO(b"\x00\x00")})())
+    assert main(["xor", "-", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["key"] == 1
+    assert report["encoded"] == "0101"

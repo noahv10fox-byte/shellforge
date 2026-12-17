@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import re
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -22,9 +23,11 @@ def parse_hex(text: str) -> bytes:
     """Parse common hex spellings such as ``9090``, ``90 c3`` or ``\\x90\\xc3``."""
 
     cleaned = text.strip()
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in {'"', "'"}:
+        cleaned = cleaned[1:-1].strip()
     if not cleaned:
         raise ShellforgeError("hex payload must not be empty")
-    cleaned = re.sub(r"\\x|0[xX]", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\\[xX]|0[xX]", " ", cleaned)
     for separator in (",", ":", "_"):
         cleaned = cleaned.replace(separator, " ")
     cleaned = "".join(cleaned.split())
@@ -38,8 +41,14 @@ def parse_hex(text: str) -> bytes:
 
 
 def parse_payload(source: str) -> bytes:
-    """Load payload bytes from ``hex:...``, ``@FILE`` or a plain hex string."""
+    """Load payload bytes from ``hex:...``, ``@FILE``, ``-`` or plain hex."""
 
+    if source == "-":
+        buffer = getattr(sys.stdin, "buffer", None)
+        data = buffer.read() if buffer is not None else sys.stdin.read().encode()
+        if not data:
+            raise ShellforgeError("payload on stdin is empty")
+        return data
     if source.startswith("hex:"):
         data = parse_hex(source[4:])
         if not data:
@@ -102,14 +111,32 @@ def decode_xor(data: bytes, key: int) -> bytes:
     return xor_bytes(data, key)
 
 
+def find_clean_keys(data: bytes, bad: Iterable[int]) -> list[int]:
+    """Return every key in 1..255 whose encoded bytes avoid ``bad``."""
+
+    bad_set = set(bad)
+    return [key for key in range(1, 256) if all((value ^ key) not in bad_set for value in data)]
+
+
 def best_xor_key(data: bytes, bad: Iterable[int]) -> int:
     """Return the smallest key in 1..255 whose encoded bytes avoid ``bad``."""
 
-    bad_set = set(bad)
-    for key in range(1, 256):
-        if all((value ^ key) not in bad_set for value in data):
+    keys = find_clean_keys(data, bad)
+    if not keys:
+        raise NoCleanKeyError("no single-byte XOR key avoids all bad bytes for this payload")
+    return keys[0]
+
+
+def match_xor_key(original: bytes, encoded: bytes, *, include_zero: bool = True) -> int | None:
+    """Return the first single-byte XOR key that maps ``encoded`` to ``original``."""
+
+    if len(original) != len(encoded):
+        return None
+    start = 0 if include_zero else 1
+    for key in range(start, 256):
+        if all((value ^ key) == wanted for value, wanted in zip(encoded, original, strict=True)):
             return key
-    raise NoCleanKeyError("no single-byte XOR key avoids all bad bytes for this payload")
+    return None
 
 
 def encode(data: bytes, style: str) -> str:

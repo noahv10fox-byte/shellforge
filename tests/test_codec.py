@@ -105,3 +105,86 @@ def test_encode_styles() -> None:
     assert encode(data, "base64") == "kAo="
     with pytest.raises(ShellforgeError, match="unsupported output style"):
         encode(data, "raw")
+
+
+def test_quoted_and_stdin_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+    import sys
+
+    assert parse_hex('"\\x90\\xc3"') == b"\x90\xc3"
+    assert parse_hex("'\\X90\\XC3'") == b"\x90\xc3"
+    with pytest.raises(ShellforgeError, match="empty"):
+        parse_hex('""')
+    fake = io.BytesIO(b"\x00\xff")
+    monkeypatch.setattr(sys, "stdin", type("FakeStdin", (), {"buffer": fake})())
+    assert parse_payload("-") == b"\x00\xff"
+    empty = io.BytesIO(b"")
+    monkeypatch.setattr(sys, "stdin", type("FakeStdin", (), {"buffer": empty})())
+    with pytest.raises(ShellforgeError, match="stdin is empty"):
+        parse_payload("-")
+
+
+def test_find_clean_keys_and_match_xor_key() -> None:
+    from shellforge.codec import find_clean_keys, match_xor_key
+
+    data = b"\x00\x00"
+    bad = [0x00, 0x0A, 0x0D]
+    keys = find_clean_keys(data, bad)
+    assert keys[:3] == [1, 2, 3]
+    assert 0 not in keys
+    assert all((0 ^ key) not in bad for key in keys)
+    assert best_xor_key(data, bad) == keys[0]
+    assert find_clean_keys(b"\x90", []) == list(range(1, 256))
+    assert find_clean_keys(b"\x00", range(256)) == []
+    encoded = xor_bytes(b"\x90\xc3\x00", 0x5A)
+    assert match_xor_key(b"\x90\xc3\x00", encoded) == 0x5A
+    assert match_xor_key(b"\x90\xc3", encoded) is None
+    assert match_xor_key(b"\x90\xc3\x00", b"\x90\xc3\x00", include_zero=False) != 0
+    assert match_xor_key(b"\x90\xc3\x00", b"\x90\xc3\x00", include_zero=False) is None
+
+
+def test_randomized_bad_byte_key_search() -> None:
+    import random
+
+    rng = random.Random(7)
+    for _ in range(100):
+        data = bytes(rng.randrange(256) for _ in range(rng.randint(1, 24)))
+        bad = sorted(set(rng.randrange(256) for _ in range(rng.randint(0, 8))))
+        try:
+            key = best_xor_key(data, bad)
+        except NoCleanKeyError:
+            assert all(
+                any((value ^ candidate) in bad for value in data) for candidate in range(1, 256)
+            )
+            continue
+        assert key in find_clean_keys_safe(data, bad)
+        encoded = xor_bytes(data, key)
+        assert find_bad_bytes(encoded, bad) == []
+        assert decode_xor(encoded, key) == data
+
+
+def find_clean_keys_safe(data: bytes, bad: list[int]) -> list[int]:
+    from shellforge.codec import find_clean_keys
+
+    return find_clean_keys(data, bad)
+
+
+def test_fuzz_parse_hex_and_bad_bytes() -> None:
+    import random
+
+    rng = random.Random(123)
+    alphabet = "0123456789abcdefABCDEFxX\\,:_ \"'gq\n"
+    for _ in range(500):
+        text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 24)))
+        try:
+            parsed = parse_hex(text)
+        except ShellforgeError:
+            continue
+        assert isinstance(parsed, bytes)
+    for _ in range(300):
+        text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 12)))
+        try:
+            values = parse_bad_bytes(text)
+        except ShellforgeError:
+            continue
+        assert all(0 <= value <= 0xFF for value in values)
