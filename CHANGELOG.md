@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.3.0] - 2026-12-17
+
+### Added
+
+- Added the `add` and `sub` subcommands for single-byte additive and
+  subtractive encoding with bad-byte search, `--key auto`, output formats and
+  round-trip verification.
+- `verify` and `keys` accept `--cipher xor|add|sub`; new `encode_cipher`,
+  `decode_cipher`, `find_clean_keys_cipher`, `best_key` and `match_key` helpers.
+- New regression tests for round trips, key search, CLI output and errors.
+
 ## [0.2.0] - 2026-12-17
 
 ### Added

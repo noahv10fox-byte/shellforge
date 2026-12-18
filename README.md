@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 
-_Version: 0.2.0_
+_Version: 0.3.0_
 
 `shellforge` inspects shellcode byte blobs, finds bad bytes, encodes blobs to
 text formats, and applies single-byte XOR encoding with a mandatory
@@ -145,6 +145,22 @@ decode back to the original; when it raises `NoCleanKeyError`, a brute-force
 check confirms no key `1..255` works. A 500-case fuzz loop feeds random hex
 and bad-byte strings to the parsers; only `ShellforgeError` is allowed.
 
+## ADD and SUB ciphers (0.3.0)
+
+Besides XOR, `shellforge` now supports single-byte additive and subtractive
+ciphers with the same bad-byte search, key selection, output formats and
+round-trip verification:
+
+```sh
+shellforge add 9090c3 --key auto --bad 00,0a,0d --json
+shellforge sub 9090c3 --key auto
+shellforge keys 9090c3 --cipher add
+shellforge verify 9090c3 --encoded 9191c4 --key auto --cipher sub
+```
+
+`decode_cipher`, `encode_cipher`, `find_clean_keys_cipher`, `best_key` and
+`match_key` in `shellforge.codec` accept `"xor"`, `"add"` or `"sub"`.
+
 ## Limits
 
 - Only single-byte XOR is supported. There is no multi-byte key search.
@@ -164,6 +180,10 @@ and bad-byte strings to the parsers; only `ShellforgeError` is allowed.
 - Input files are read as raw bytes. A file source must use the `@` prefix.
 - Use it only with payloads and systems you own or are explicitly authorized
   to test.
+
+- - ADD and SUB are single-byte encodings, weaker than XOR against common
+  analysis; they exist for bad-byte avoidance where a decoder stub already uses
+  `inc`/`dec` or `add`/`sub`. The tool still does not generate decoder stubs.
 
 ## Development
 

@@ -152,3 +152,72 @@ def encode(data: bytes, style: str) -> str:
     if style == "base64":
         return base64.b64encode(data).decode("ascii")
     raise ShellforgeError(f"unsupported output style: {style}")
+
+
+CIPHERS = ("xor", "add", "sub")
+
+
+def _transform(data: bytes, key: int, cipher: str) -> bytes:
+    if not 0 <= key <= 0xFF:
+        raise ShellforgeError(f"{cipher.upper()} key must be between 0x00 and 0xff, got {key}")
+    if cipher == "xor":
+        return bytes(value ^ key for value in data)
+    if cipher == "add":
+        return bytes((value + key) & 0xFF for value in data)
+    if cipher == "sub":
+        return bytes((value - key) & 0xFF for value in data)
+    raise ShellforgeError(f"unsupported cipher: {cipher}")
+
+
+def encode_cipher(data: bytes, key: int, cipher: str) -> bytes:
+    """Encode bytes with the selected single-byte cipher."""
+
+    return _transform(data, key, cipher)
+
+
+def decode_cipher(data: bytes, key: int, cipher: str) -> bytes:
+    """Decode bytes produced by :func:`encode_cipher`."""
+
+    reverse = {"xor": "xor", "add": "sub", "sub": "add"}.get(cipher)
+    if reverse is None:
+        raise ShellforgeError(f"unsupported cipher: {cipher}")
+    return _transform(data, key, reverse)
+
+
+def find_clean_keys_cipher(data: bytes, bad: Iterable[int], cipher: str) -> list[int]:
+    """Return keys in 1..255 whose encoded output avoids every bad byte."""
+
+    if cipher not in CIPHERS:
+        raise ShellforgeError(f"unsupported cipher: {cipher}")
+    bad_set = set(bad)
+    clean: list[int] = []
+    for key in range(1, 256):
+        encoded = encode_cipher(data, key, cipher)
+        if all(value not in bad_set for value in encoded):
+            clean.append(key)
+    return clean
+
+
+def best_key(data: bytes, bad: Iterable[int], cipher: str = "xor") -> int:
+    """Return the smallest clean key, or raise :class:`NoCleanKeyError`."""
+
+    keys = find_clean_keys_cipher(data, bad, cipher)
+    if not keys:
+        raise NoCleanKeyError(
+            f"no single-byte {cipher.upper()} key avoids all bad bytes for this payload"
+        )
+    return keys[0]
+
+
+def match_key(
+    original: bytes, encoded: bytes, cipher: str = "xor", *, include_zero: bool = True
+) -> int | None:
+    """Return the first key that maps ``encoded`` back to ``original``."""
+
+    if len(original) != len(encoded):
+        return None
+    start = 0 if include_zero else 1
+    for key in range(start, 256):
+        if decode_cipher(encoded, key, cipher) == original:
+            return key
+    return None
